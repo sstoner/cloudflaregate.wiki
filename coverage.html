@@ -1,0 +1,380 @@
+
+<!DOCTYPE html>
+<html>
+	<head>
+		<meta http-equiv="Content-Type" content="text/html; charset=utf-8">
+		<title>cloudflaregate: Go Coverage Report</title>
+		<style>
+			body {
+				background: black;
+				color: rgb(80, 80, 80);
+			}
+			body, pre, #legend span {
+				font-family: Menlo, monospace;
+				font-weight: bold;
+			}
+			#topbar {
+				background: black;
+				position: fixed;
+				top: 0; left: 0; right: 0;
+				height: 42px;
+				border-bottom: 1px solid rgb(80, 80, 80);
+			}
+			#content {
+				margin-top: 50px;
+			}
+			#nav, #legend {
+				float: left;
+				margin-left: 10px;
+			}
+			#legend {
+				margin-top: 12px;
+			}
+			#nav {
+				margin-top: 10px;
+			}
+			#legend span {
+				margin: 0 5px;
+			}
+			.cov0 { color: rgb(192, 0, 0) }
+.cov1 { color: rgb(128, 128, 128) }
+.cov2 { color: rgb(116, 140, 131) }
+.cov3 { color: rgb(104, 152, 134) }
+.cov4 { color: rgb(92, 164, 137) }
+.cov5 { color: rgb(80, 176, 140) }
+.cov6 { color: rgb(68, 188, 143) }
+.cov7 { color: rgb(56, 200, 146) }
+.cov8 { color: rgb(44, 212, 149) }
+.cov9 { color: rgb(32, 224, 152) }
+.cov10 { color: rgb(20, 236, 155) }
+
+		</style>
+	</head>
+	<body>
+		<div id="topbar">
+			<div id="nav">
+				<select id="files">
+				
+				<option value="file0">github.com/sstoner/cloudflaregate/cloudflaregate.go (86.4%)</option>
+				
+				</select>
+			</div>
+			<div id="legend">
+				<span>not tracked</span>
+			
+				<span class="cov0">not covered</span>
+				<span class="cov8">covered</span>
+			
+			</div>
+		</div>
+		<div id="content">
+		
+		<pre class="file" id="file0" style="display: none">// Package cloudflaregate is a plugin for CloudflareGate.
+package cloudflaregate
+
+import (
+        "context"
+        "encoding/json"
+        "errors"
+        "fmt"
+        "io"
+        "log"
+        "net"
+        "net/http"
+        "strings"
+        "sync/atomic"
+        "time"
+)
+
+type contextKey string
+
+const (
+        // CTXHTTPTimeout is the context key for the HTTP timeout.
+        CTXHTTPTimeout contextKey = "HTTPTimeout"
+        // CTXTrustedIPs is the context key for the trusted IP ranges.
+        CTXTrustedIPs contextKey = "TrustedIPs"
+        // CFAPI is the Cloudflare API URL.
+        CFAPI = "https://api.cloudflare.com/client/v4/ips"
+        // HTTPTimeoutDefault is the default HTTP timeout in seconds.
+        HTTPTimeoutDefault = 5
+)
+
+// Config the plugin configuration.
+type Config struct {
+        // RefreshInterval is the interval between IP range updates
+        RefreshInterval string `json:"refreshInterval,omitempty"`
+        // AllowedIPs is a list of custom IP addresses or CIDR ranges that are allowed
+        AllowedIPs []string `json:"allowedIPs,omitempty"`
+}
+
+// CreateConfig creates the default plugin configuration.
+func CreateConfig() *Config <span class="cov0" title="0">{
+        return &amp;Config{
+                RefreshInterval: "24h",
+        }
+}</span>
+
+// CloudflareGate is a CloudflareGate plugin.
+type CloudflareGate struct {
+        next http.Handler
+
+        name string
+        ips  *ipstore
+
+        refreshInterval time.Duration
+        trustedIPs      []net.IPNet
+}
+
+// New created a new CloudflareGate plugin.
+func New(ctx context.Context, next http.Handler, config *Config, name string) (http.Handler, error) <span class="cov8" title="1">{
+        ips := newIPStore(CFAPI)
+
+        refreshInterval, err := time.ParseDuration(config.RefreshInterval)
+        if err != nil </span><span class="cov8" title="1">{
+                return nil, fmt.Errorf("failed to parse refresh interval: %w", err)
+        }</span>
+
+        <span class="cov8" title="1">trustedIPs, err := parseCIDRs(config.AllowedIPs)
+        if err != nil </span><span class="cov8" title="1">{
+                return nil, fmt.Errorf("failed to parse trusted IPs: %w", err)
+        }</span>
+
+        <span class="cov8" title="1">ctxUpdate := createContext(ctx, HTTPTimeoutDefault, trustedIPs)
+
+        if err := ips.Update(ctxUpdate); err != nil </span><span class="cov0" title="0">{
+                return nil, fmt.Errorf("failed to update Cloudflare IP ranges: %w", err)
+        }</span>
+
+        <span class="cov8" title="1">cf := &amp;CloudflareGate{
+                next: next,
+                name: name,
+
+                ips:             ips,
+                trustedIPs:      trustedIPs,
+                refreshInterval: refreshInterval,
+        }
+
+        go cf.refreshLoop(ctx)
+        return cf, nil</span>
+}
+
+func (cf *CloudflareGate) ServeHTTP(rw http.ResponseWriter, req *http.Request) <span class="cov8" title="1">{
+        remoteIP := net.ParseIP(strings.Split(req.RemoteAddr, ":")[0])
+        if remoteIP == nil || !cf.ips.Contains(remoteIP) </span><span class="cov8" title="1">{
+                http.Error(rw, "Forbidden", http.StatusForbidden)
+                return
+        }</span>
+
+        <span class="cov8" title="1">cf.next.ServeHTTP(rw, req)</span>
+}
+
+// refreshLoop periodically updates the IP ranges.
+func (cf *CloudflareGate) refreshLoop(ctx context.Context) <span class="cov8" title="1">{
+        ticker := time.NewTicker(cf.refreshInterval)
+        defer ticker.Stop()
+
+        for </span><span class="cov8" title="1">{
+                select </span>{
+                case &lt;-ctx.Done():<span class="cov8" title="1">
+                        return</span>
+
+                case &lt;-ticker.C:<span class="cov8" title="1">
+                        ctxUpdate := createContext(ctx, HTTPTimeoutDefault, cf.trustedIPs)
+
+                        if err := cf.ips.Update(ctxUpdate); err != nil </span><span class="cov8" title="1">{
+                                log.Printf("Failed to update Cloudflare IP ranges: %v", err)
+                        }</span>
+                }
+        }
+}
+
+type ipstore struct {
+        cfAPI string
+        atomic.Value
+}
+
+func newIPStore(cfURL string) *ipstore <span class="cov8" title="1">{
+        ips := &amp;ipstore{
+                cfAPI: cfURL,
+        }
+        ips.Store([]net.IPNet{})
+        return ips
+}</span>
+
+func (ips *ipstore) Contains(ip net.IP) bool <span class="cov8" title="1">{
+        cidrs, ok := ips.Load().([]net.IPNet)
+        if !ok </span><span class="cov0" title="0">{
+                return false
+        }</span>
+        <span class="cov8" title="1">for _, ipNet := range cidrs </span><span class="cov8" title="1">{
+                if ipNet.Contains(ip) </span><span class="cov8" title="1">{
+                        return true
+                }</span>
+        }
+
+        <span class="cov8" title="1">return false</span>
+}
+
+// Update fetches the latest Cloudflare IP ranges and updates the store.
+func (ips *ipstore) Update(ctx context.Context) error <span class="cov8" title="1">{
+        trustedIPs, ok := ctx.Value(CTXTrustedIPs).([]net.IPNet)
+        if !ok </span><span class="cov0" title="0">{
+                return errors.New("invalid trusted IPs value")
+        }</span>
+
+        <span class="cov8" title="1">fetchedCIDRs, err := ips.fetch(ctx)
+        if err != nil </span><span class="cov8" title="1">{
+                return err
+        }</span>
+
+        <span class="cov8" title="1">cidrs := make([]net.IPNet, 0, len(trustedIPs)+len(fetchedCIDRs))
+        cidrs = append(cidrs, trustedIPs...)
+        cidrs = append(cidrs, fetchedCIDRs...)
+
+        ips.Store(cidrs)
+        return nil</span> // Return nil if everything is successful
+}
+
+func (ips *ipstore) fetch(ctx context.Context) ([]net.IPNet, error) <span class="cov8" title="1">{
+        timeout, ok := ctx.Value(CTXHTTPTimeout).(int) // Ensure timeout is of type int
+        if !ok </span><span class="cov0" title="0">{
+                return nil, errors.New("invalid timeout value")
+        }</span>
+
+        <span class="cov8" title="1">req, err := http.NewRequestWithContext(ctx, http.MethodGet, ips.cfAPI, nil)
+        if err != nil </span><span class="cov0" title="0">{
+                return nil, fmt.Errorf("failed to create request: %w", err)
+        }</span>
+
+        <span class="cov8" title="1">client := http.Client{
+                Timeout: time.Duration(timeout) * time.Second,
+        }
+
+        res, err := client.Do(req)
+        if err != nil </span><span class="cov0" title="0">{
+                return nil, fmt.Errorf("failed to execute request: %w", err)
+        }</span>
+        <span class="cov8" title="1">defer func() </span><span class="cov8" title="1">{
+                err = res.Body.Close()
+                if err != nil </span><span class="cov0" title="0">{
+                        log.Printf("failed to close response body: %v", err)
+                }</span>
+        }()
+
+        // Check for a successful response
+        <span class="cov8" title="1">if res.StatusCode != http.StatusOK </span><span class="cov0" title="0">{
+                return nil, fmt.Errorf("unexpected response status: %s", res.Status)
+        }</span>
+
+        <span class="cov8" title="1">resp := CFResponse{}
+        body, err := io.ReadAll(res.Body)
+        if err != nil </span><span class="cov0" title="0">{
+                return nil, fmt.Errorf("failed to read response body: %w", err)
+        }</span>
+
+        <span class="cov8" title="1">err = json.Unmarshal(body, &amp;resp)
+        if err != nil </span><span class="cov8" title="1">{
+                return nil, fmt.Errorf("failed to unmarshal response: %w", err)
+        }</span>
+
+        <span class="cov8" title="1">return parseResponse(resp)</span>
+}
+
+// CFResponse is a Cloudflare API response.
+type CFResponse struct {
+        /*
+                {
+                        "result":{
+                                "ipv4_cidrs":["173.245.48.0/20","103.21.244.0/22","103.22.200.0/22","103.31.4.0/22","141.101.64.0/18","108.162.192.0/18","190.93.240.0/20","188.114.96.0/20","197.234.240.0/22","198.41.128.0/17","162.158.0.0/15","104.16.0.0/13","104.24.0.0/14","172.64.0.0/13","131.0.72.0/22"],
+                                "ipv6_cidrs":["2400:cb00::/32","2606:4700::/32","2803:f800::/32","2405:b500::/32","2405:8100::/32","2a06:98c0::/29","2c0f:f248::/32"],
+                                "etag":"38f79d050aa027e3be3865e495dcc9bc"
+                                },
+                        "success":true,
+                        "errors":[],
+                        "messages":[]
+                }
+        */
+        Result   CFResponseResult    `json:"result"`
+        Success  bool                `json:"success"`
+        Errors   []CFResponseMessage `json:"errors"`
+        Messages []CFResponseMessage `json:"messages"`
+}
+
+// CFResponseResult is a response result.
+type CFResponseResult struct {
+        // IPv4CIDRs is a list of IPv4 CIDR ranges that Cloudflare uses.
+        IPv4CIDRs []string `json:"ipv4_cidrs"` //nolint:tagliatelle
+        // IPv6CIDRs is a list of IPv6 CIDR ranges that Cloudflare uses.
+        IPv6CIDRs []string `json:"ipv6_cidrs"` //nolint:tagliatelle
+        // ETag is a unique identifier for the response.
+        ETag string `json:"etag"`
+}
+
+// CFResponseMessage is a response message.
+type CFResponseMessage struct {
+        // Code is a message code.
+        Code int `json:"code"`
+        // Message is a human-readable message.
+        Message string `json:"message"`
+}
+
+func createContext(ctx context.Context, timeout int, trustedIPs []net.IPNet) context.Context <span class="cov8" title="1">{
+        ctx = context.WithValue(ctx, CTXHTTPTimeout, timeout)
+        return context.WithValue(ctx, CTXTrustedIPs, trustedIPs)
+}</span>
+
+func parseResponse(resp CFResponse) ([]net.IPNet, error) <span class="cov8" title="1">{
+        ipv4CIDRs, err := parseCIDRs(resp.Result.IPv4CIDRs)
+        if err != nil </span><span class="cov0" title="0">{
+                return nil, fmt.Errorf("failed to parse IPv4 CIDRs: %w", err)
+        }</span>
+        <span class="cov8" title="1">ipv6CIDRs, err := parseCIDRs(resp.Result.IPv6CIDRs)
+        if err != nil </span><span class="cov0" title="0">{
+                return nil, fmt.Errorf("failed to parse IPv6 CIDRs: %w", err)
+        }</span>
+        <span class="cov8" title="1">return append(ipv4CIDRs, ipv6CIDRs...), nil</span>
+}
+
+func parseCIDRs(ips []string) ([]net.IPNet, error) <span class="cov8" title="1">{
+        trustedIPs := make([]net.IPNet, 0, len(ips))
+        for _, ip := range ips </span><span class="cov8" title="1">{
+                _, ipNet, err := net.ParseCIDR(ip)
+                if err != nil </span><span class="cov8" title="1">{
+                        return nil, fmt.Errorf("failed to parse CIDR: %w", err)
+                }</span>
+                <span class="cov8" title="1">trustedIPs = append(trustedIPs, *ipNet)</span>
+        }
+        <span class="cov8" title="1">return trustedIPs, nil</span>
+}
+</pre>
+		
+		</div>
+	</body>
+	<script>
+	(function() {
+		var files = document.getElementById('files');
+		var visible;
+		files.addEventListener('change', onChange, false);
+		function select(part) {
+			if (visible)
+				visible.style.display = 'none';
+			visible = document.getElementById(part);
+			if (!visible)
+				return;
+			files.value = part;
+			visible.style.display = 'block';
+			location.hash = part;
+		}
+		function onChange() {
+			select(files.value);
+			window.scrollTo(0, 0);
+		}
+		if (location.hash != "") {
+			select(location.hash.substr(1));
+		}
+		if (!visible) {
+			select("file0");
+		}
+	})();
+	</script>
+</html>
